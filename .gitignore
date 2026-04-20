@@ -1,0 +1,8 @@
+node_modules/
+uploads/
+*.log
+coach_history.db
+*.m4a
+*.wav
+*.webm
+.DS_Store
