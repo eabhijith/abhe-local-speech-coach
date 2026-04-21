@@ -313,56 +313,63 @@ CRITICAL RULES:
             db.run(`INSERT INTO sessions (role, content, mode) VALUES (?, ?, ?)`, ['coach', aiFeedback, mode]);
 
             // --- TTS ---
-            async function generateSpeech(text, targetPathWav, targetPathM4a, defaultVoice, isAmerican) {
-                try {
-                    const fetch = (await import('node-fetch')).default;
-                    let profileId = isAmerican ? 'af_heart' : 'af_bella';
-                    let engine = 'kokoro';
+            // Try CSM-1B first (American mode) — passes user audio + session_id for prior-turn conditioning
+            // Falls back to macOS say if CSM not running
+            async function generateSpeech(text, targetPathWav, targetPathM4a, defaultVoice, isAmerican, userAudioPath, sessionId) {
+                const fetch = (await import('node-fetch')).default;
 
+                // Try CSM-1B for American mode
+                if (isAmerican) {
                     try {
-                        const customRes = await fetch('http://127.0.0.1:17493/profiles',
-                            { signal: AbortSignal.timeout(5000) });
-                        if (customRes.ok) {
-                            const profiles = await customRes.json();
-                            if (profiles && profiles.length > 0) {
-                                profileId = profiles[0].id;
-                                engine = profiles[0].default_engine || 'kokoro';
-                            }
+                        const { FormData: NodeFormData, Blob: NodeBlob } = await import('node-fetch');
+                        const formData = new (await import('form-data')).default();
+                        formData.append('text', text);
+                        formData.append('session_id', sessionId || 'default');
+
+                        // Pass user's audio as context for prosody matching
+                        if (userAudioPath && fs.existsSync(userAudioPath)) {
+                            formData.append('audio_context', fs.createReadStream(userAudioPath), {
+                                filename: 'user.webm',
+                                contentType: 'audio/webm'
+                            });
                         }
-                    } catch (e) {
-                        log(`Kokoro profiles check failed: ${e.message}`);
-                    }
 
-                    const ttsRes = await fetch('http://127.0.0.1:17493/generate/stream', {
-                        method: 'POST',
-                        headers: { 'Content-Type': 'application/json' },
-                        body: JSON.stringify({ text, profile_id: profileId, engine, language: 'en' }),
-                        signal: AbortSignal.timeout(10000)
-                    });
-                    if (!ttsRes.ok) throw new Error(`Kokoro failed (${ttsRes.status})`);
-
-                    const fileStream = fs.createWriteStream(targetPathWav);
-                    const { pipeline } = require('stream/promises');
-                    await pipeline(ttsRes.body, fileStream);
-                    log('Kokoro TTS success');
-                    return { path: targetPathWav, type: 'wav' };
-                } catch (e) {
-                    log(`Kokoro unavailable (${e.message}) — falling back to macOS say`);
-                    return new Promise((resolve, reject) => {
-                        execFile('say', ['-v', defaultVoice, '-o', targetPathM4a, text], (ttsError) => {
-                            if (ttsError) reject(ttsError);
-                            else resolve({ path: targetPathM4a, type: 'm4a' });
+                        const csmRes = await fetch('http://127.0.0.1:17494/generate', {
+                            method: 'POST',
+                            headers: formData.getHeaders(),
+                            body: formData,
+                            signal: AbortSignal.timeout(120000)
                         });
-                    });
+
+                        if (!csmRes.ok) throw new Error(`CSM failed (${csmRes.status})`);
+
+                        const fileStream = fs.createWriteStream(targetPathWav);
+                        const { pipeline } = require('stream/promises');
+                        await pipeline(csmRes.body, fileStream);
+                        log('CSM-1B TTS success (sampled, with prior-turn context)');
+                        return { path: targetPathWav, type: 'wav' };
+                    } catch (e) {
+                        log(`CSM-1B unavailable (${e.message}) — falling back to macOS say`);
+                    }
                 }
+
+                // macOS say fallback
+                return new Promise((resolve, reject) => {
+                    execFile('say', ['-v', defaultVoice, '-o', targetPathM4a, text], (ttsError) => {
+                        if (ttsError) reject(ttsError);
+                        else resolve({ path: targetPathM4a, type: 'm4a' });
+                    });
+                });
             }
 
             const baseName = `coach_response_${Date.now()}`;
             const wavPath = path.join(publicDir, `${baseName}.wav`);
             const m4aPath = path.join(publicDir, `${baseName}.m4a`);
             const isAmericanMode = (mode === 'american');
+            // Use mode as session ID so context resets on mode switch
+            const sessionId = `${mode}-session`;
 
-            const result = await generateSpeech(aiFeedback, wavPath, m4aPath, voice, isAmericanMode);
+            const result = await generateSpeech(aiFeedback, wavPath, m4aPath, voice, isAmericanMode, finalPath, sessionId);
             const finalUrl = `/${path.basename(result.path)}`;
             res.json({ message: 'Success', details: aiFeedback, audioUrl: finalUrl });
             setTimeout(() => {

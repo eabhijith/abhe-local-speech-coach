@@ -3,6 +3,25 @@
 > A privacy-first, locally-hosted voice AI coaching app for American accent practice and A1 German learning.
 > Powered by Gemini 2.5 Flash (multimodal audio analysis) + CSM-1B (human-quality voice on Apple Silicon).
 
+## ⚠️ Running the App — Two Servers Required
+
+The app requires TWO separate processes running simultaneously:
+
+| Server | Port | Repo | Command |
+|---|---|---|---|
+| CSM-1B TTS | 17494 | `../csm/` | `NO_TORCH_COMPILE=1 .venv/bin/python3.12 csm_server.py` |
+| Node coach | 3000 | this repo | `node server.js` |
+
+**Always start CSM first and wait for "CSM-1B ready!" before starting Node.**
+
+`start_coach.sh` starts both but only waits 60s for CSM. If CSM loads slowly, it falls back to macOS say. Use two terminals for reliable CSM startup.
+
+### Known fixes (applied 2026-04-21)
+- `csm_server.py` line 181: `generate()` returns `list[Tensor]` not `.audio` attribute → use `output[0]`
+- `csm_server.py` line 188: `torchaudio.save()` requires `torchcodec` → replaced with `soundfile.write()`
+- `server.js` CSM timeout: increased from 30s → 120s (first generation on MPS takes 30-90s)
+- CSM venv requires: `torch torchaudio transformers>=4.52.1 fastapi uvicorn soundfile`
+
 ---
 
 ## Technology Stack
